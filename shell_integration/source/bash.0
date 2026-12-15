@@ -17,6 +17,19 @@
 
 
 # -- BEGIN ITERM2 CUSTOMIZATIONS --
+# Variables that turn parts of this script off. Set any of them to a nonempty value.
+#   ITERM2_SQUELCH_MARK            Don't mark where the prompt starts (OSC 133;A), for a prompt
+#                                  that marks itself.
+#   ITERM2_SQUELCH_PS2_MARK        Don't mark continuation prompts (PS2).
+#   ITERM2_SQUELCH_COMMAND_MARKS   Don't mark where a command's output starts and ends (OSC 133;C
+#                                  and D), for a theme that sends them itself. The prompt
+#                                  marks then carry no aid, so iTerm2 can't tell a redrawn
+#                                  prompt from a new one, and the auto composer drops text you
+#                                  haven't sent when the prompt is redrawn.
+#   ITERM2_SQUELCH_KEY_BINDINGS    Don't bind Option-Left and Option-Right to word movement.
+# Set ITERM2_SQUELCH_COMMAND_MARKS and ITERM2_SQUELCH_KEY_BINDINGS before the script is sourced.
+# The others take effect at the next prompt.
+
 # Inside tmux (TERM=tmux*, or $TMUX set when tmux uses a screen* TERM), tmux Integration passes the
 # escape codes on intact and plain tmux discards them, so this loads; TERM=tmux* also reaches a host
 # sshed to from a tmux pane. So does TERM=screen-256color, which many tmux users set. Other screen*
