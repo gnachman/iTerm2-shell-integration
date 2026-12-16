@@ -139,7 +139,7 @@ function iterm2_prompt_suffix() {
 
 function iterm2_print_version_number() {
   iterm2_begin_osc
-  printf "1337;ShellIntegrationVersion=27;shell=bash"
+  printf "1337;ShellIntegrationVersion=28;shell=bash"
   iterm2_end_osc
 }
 
@@ -235,6 +235,72 @@ function __iterm2_drop_stale_it2ssh_alias () {
     [[ "$found" == */Contents/Resources/utilities/it2ssh ]] && unalias it2ssh
     return 0
 }
+
+# `it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE holds
+# single-quoted words in base64 (with - and _ for + and /, unpadded): the other shell's
+# directory, then NAME=VALUE for each of its exported variables. It's loaded now, where Shell
+# Integration is sourced (after the startup files when iTerm2 loads it automatically, and
+# usually at their end otherwise), so the first prompt a theme draws shows it, and unset, so
+# nothing started later gets it. Variables that belong to a session, a
+# connection or a terminal aren't taken. A Python virtual environment is activated again, so
+# deactivate and its prompt work.
+function __iterm2_load_clone_state() {
+  # Locals are prefixed: what this exports would land in a local of the same name.
+  local -a __iterm2_entries
+  local __iterm2_encoded="${ITERM2_CLONE_STATE-}" __iterm2_decoded
+  __iterm2_encoded="${__iterm2_encoded//-/+}"
+  __iterm2_encoded="${__iterm2_encoded//_//}"
+  unset ITERM2_CLONE_STATE
+  [[ -n "$__iterm2_encoded" && "$__iterm2_encoded" != *[!A-Za-z0-9+/]* ]] || return 0
+  while (( ${#__iterm2_encoded} % 4 )); do __iterm2_encoded="$__iterm2_encoded="; done
+  __iterm2_decoded="$(printf '%s' "$__iterm2_encoded" | command base64 -d 2>/dev/null)" || return 0
+  # Only quoted words, which iTerm2 wrote, so eval just splits them. Not an array assignment,
+  # which bash 3.2 garbles \001 and DEL in.
+  eval "set -- $__iterm2_decoded" 2>/dev/null || return 0
+  __iterm2_entries=("$@")
+  [[ ${#__iterm2_entries[@]} -gt 0 ]] || return 0
+  local __iterm2_directory="${__iterm2_entries[0]}" __iterm2_entry __iterm2_name __iterm2_pwd="" __iterm2_i
+  # A venv the startup files activated would otherwise come back over the cloned PATH.
+  if [[ -n "${VIRTUAL_ENV-}" ]] && declare -F deactivate >/dev/null; then
+    deactivate
+  fi
+  unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT _OLD_VIRTUAL_PATH _OLD_VIRTUAL_PYTHONHOME _OLD_VIRTUAL_PS1
+  for (( __iterm2_i = 1; __iterm2_i < ${#__iterm2_entries[@]}; __iterm2_i++ )); do
+    __iterm2_entry="${__iterm2_entries[__iterm2_i]}"
+    __iterm2_name="${__iterm2_entry%%=*}"
+    [[ "$__iterm2_entry" == *=* ]] || continue
+    case "$__iterm2_name" in
+      ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;;
+      PWD) __iterm2_pwd="${__iterm2_entry#*=}"; continue ;;
+      _|OLDPWD|SHLVL|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|TERM_FEATURES|TERM_SESSION_ID) continue ;;
+      COLORTERM|LC_TERMINAL|LC_TERMINAL_VERSION|COLUMNS|LINES|WINDOWID|GPG_TTY) continue ;;
+      TMUX|TMUX_PANE|STY|WINDOW|ZELLIJ|ZELLIJ_*|XDG_SESSION_ID) continue ;;
+      SSH_CONNECTION|SSH_CLIENT|SSH_TTY|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY) continue ;;
+      PS1|PS2|PS3|PS4|PROMPT|PROMPT_COMMAND|VIRTUAL_ENV_PROMPT|_OLD_VIRTUAL_*) continue ;;
+      BASH|BASH_*|BASHOPTS|SHELLOPTS|EUID|UID|PPID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE) continue ;;
+      IT2_*|ITERM_*) continue ;;
+      ITERM2_SQUELCH_*) ;;
+      ITERM2_*) continue ;;
+    esac
+    export "$__iterm2_name=${__iterm2_entry#*=}" 2>/dev/null
+  done
+  # The other shell's own name for its directory, through symbolic links, if it's still it.
+  if [[ -n "$__iterm2_pwd" && "$__iterm2_pwd" -ef "$__iterm2_directory" ]]; then
+    __iterm2_directory="$__iterm2_pwd"
+  fi
+  [[ -z "$__iterm2_directory" ]] || builtin cd -- "$__iterm2_directory" 2>/dev/null
+  if [[ -n "${VIRTUAL_ENV-}" && -r "$VIRTUAL_ENV/bin/activate" ]]; then
+    local __iterm2_venv="$VIRTUAL_ENV" __iterm2_path=":$PATH:" __iterm2_bin=":$VIRTUAL_ENV/bin:"
+    __iterm2_path="${__iterm2_path//"$__iterm2_bin"/:}"
+    __iterm2_path="${__iterm2_path#:}"
+    PATH="${__iterm2_path%:}"
+    unset VIRTUAL_ENV
+    builtin source "$__iterm2_venv/bin/activate"
+  fi
+}
+if [[ -n "${ITERM2_CLONE_STATE-}" ]]; then
+  __iterm2_load_clone_state
+fi
 
 # Prints the current directory and hostname control sequences. Modifies PS1 to
 # add the FinalTerm A and B codes to locate the prompt.

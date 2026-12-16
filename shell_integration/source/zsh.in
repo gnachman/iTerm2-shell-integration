@@ -292,6 +292,90 @@ if [[ -o interactive ]]; then
       return 0
     }
 
+    # `it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE holds
+    # single-quoted words in base64 (with - and _ for + and /, unpadded): the other shell's
+    # directory, then NAME=VALUE for each of its exported variables. It's taken out of the
+    # environment now, so nothing started later gets it. It's loaded by a hook at the front of
+    # precmd_functions, once: after the startup files, which an automatic install runs after
+    # this (it's sourced from .zshenv), so they don't override it, and before a theme's hook
+    # builds the first prompt. Variables that belong to a session, a connection or a terminal
+    # aren't taken. A Python virtual environment is activated again, so deactivate and its
+    # prompt work.
+    iterm2_load_clone_state() {
+      emulate -L zsh
+      # Locals are prefixed: what this exports would land in a local of the same name.
+      local -a __iterm2_entries
+      local __iterm2_encoded="${${__iterm2_clone_state-}//-/+}" __iterm2_decoded
+      __iterm2_encoded="${__iterm2_encoded//_//}"
+      unset __iterm2_clone_state
+      [[ -n "$__iterm2_encoded" && "$__iterm2_encoded" != *[^A-Za-z0-9+/]* ]] || return 0
+      while (( ${#__iterm2_encoded} % 4 )); do __iterm2_encoded+="="; done
+      __iterm2_decoded="$(print -rn -- "$__iterm2_encoded" | command base64 -d 2>/dev/null)" || return 0
+      # Only quoted words, which iTerm2 wrote, so eval just splits them.
+      eval "__iterm2_entries=($__iterm2_decoded)" 2>/dev/null
+      (( ${#__iterm2_entries} )) || return 0
+      local __iterm2_directory="${__iterm2_entries[1]}" __iterm2_entry __iterm2_name __iterm2_pwd=""
+      # A venv the startup files activated would otherwise come back over the cloned PATH.
+      if [[ -n "${VIRTUAL_ENV-}" ]] && (( ${+functions[deactivate]} )); then
+        deactivate
+      fi
+      unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT _OLD_VIRTUAL_PATH _OLD_VIRTUAL_PYTHONHOME _OLD_VIRTUAL_PS1
+      for __iterm2_entry in "${(@)__iterm2_entries[2,-1]}"; do
+        __iterm2_name="${__iterm2_entry%%=*}"
+        [[ "$__iterm2_entry" == *=* && "$__iterm2_name" =~ '^[A-Za-z_][A-Za-z0-9_]*$' ]] || continue
+        case "$__iterm2_name" in
+          (PWD) __iterm2_pwd="${__iterm2_entry#*=}"; continue ;;
+          (_|OLDPWD|SHLVL|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|TERM_FEATURES|TERM_SESSION_ID) continue ;;
+          (COLORTERM|LC_TERMINAL|LC_TERMINAL_VERSION|COLUMNS|LINES|WINDOWID|GPG_TTY) continue ;;
+          (TMUX|TMUX_PANE|STY|WINDOW|ZELLIJ|ZELLIJ_*|XDG_SESSION_ID) continue ;;
+          (SSH_CONNECTION|SSH_CLIENT|SSH_TTY|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY) continue ;;
+          (PS1|PS2|PS3|PS4|PROMPT|PROMPT_COMMAND|VIRTUAL_ENV_PROMPT|_OLD_VIRTUAL_*) continue ;;
+          (IT2_*|ITERM_*) continue ;;
+          (ITERM2_SQUELCH_*) ;;
+          (ITERM2_*) continue ;;
+        esac
+        # Leave alone what zsh won't let a variable change, and its lowercase specials, like
+        # path, which an exported variable shouldn't set.
+        if [[ "${parameters[$__iterm2_name]-}" == *readonly* ||
+              ( "${parameters[$__iterm2_name]-}" == *special* && "$__iterm2_name" != "${(U)__iterm2_name}" ) ]]; then
+          continue
+        fi
+        export "$__iterm2_name=${__iterm2_entry#*=}"
+      done
+      # The other shell's own name for its directory, through symbolic links, if it's still it.
+      if [[ -n "$__iterm2_pwd" && "$__iterm2_pwd" -ef "$__iterm2_directory" ]]; then
+        __iterm2_directory="$__iterm2_pwd"
+      fi
+      if [[ "$PWD" -ef "$__iterm2_directory" ]]; then
+        # Usually where the session started: only its name changes, so chpwd hooks (an
+        # automatic ls) stay quiet.
+        builtin cd -q -- "$__iterm2_directory" 2>/dev/null
+      elif [[ -n "$__iterm2_directory" ]]; then
+        builtin cd -- "$__iterm2_directory" 2>/dev/null
+      fi
+      if [[ -n "${VIRTUAL_ENV-}" && -r "$VIRTUAL_ENV/bin/activate" ]]; then
+        local __iterm2_venv="$VIRTUAL_ENV"
+        path=("${(@)path:#"$__iterm2_venv/bin"}")
+        unset VIRTUAL_ENV
+        builtin source "$__iterm2_venv/bin/activate"
+      fi
+      # As where this script is sourced, so it2 is found.
+      if [[ -d "${HOME}/.iterm2/bin" ]]; then
+        path=("${HOME}/.iterm2/bin" "${(@)path[@]:#"${HOME}/.iterm2/bin"}")
+      fi
+    }
+    if [[ -n "${ITERM2_CLONE_STATE-}" ]]; then
+      typeset -g __iterm2_clone_state="$ITERM2_CLONE_STATE"
+      # Not exported even under allexport, or what this starts before the first prompt gets it.
+      typeset +x __iterm2_clone_state
+      unset ITERM2_CLONE_STATE
+      # Does nothing after the first prompt. Left in place: zsh is running the hooks.
+      iterm2_load_clone_state_once() {
+        [[ -z "${__iterm2_clone_state-}" ]] || iterm2_load_clone_state
+      }
+      precmd_functions=(iterm2_load_clone_state_once ${precmd_functions-})
+    fi
+
     # Report the end of the previous command. This runs where the script was sourced among the
     # precmd hooks, so what later hooks print belongs to the prompt, not to that command's output.
     iterm2_precmd() {
@@ -445,7 +529,7 @@ if [[ -o interactive ]]; then
     preexec_functions=($preexec_functions iterm2_preexec)
 
     iterm2_print_state_data
-    printf "\033]1337;ShellIntegrationVersion=26;shell=zsh\007"
+    printf "\033]1337;ShellIntegrationVersion=27;shell=zsh\007"
   fi
 fi
 
