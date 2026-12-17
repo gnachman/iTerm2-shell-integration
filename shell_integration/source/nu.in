@@ -327,11 +327,16 @@ if $iterm2_active and ("ITERM2_CLONE_STATE" in $env) {
     # last NUL.
     let iterm2_entries = ($iterm2_fields | skip 1 | drop 1)
     # nushell takes these names in any case, and refuses them or takes them
-    # for its own settings, so they're left out here, in any case.
+    # for its own settings, so they're left out here, in any case. So is a
+    # name that's another variable's in another case, like path, which
+    # would replace PATH.
     let iterm2_own = [config env_conversions pwd file_pwd current_file]
+    let iterm2_names = ($env | columns)
+    let iterm2_lowercase_names = ($iterm2_names | str downcase)
     let iterm2_variables = (0..<(($iterm2_entries | length) // 2) | reduce -f {} {|i, acc|
         let name = ($iterm2_entries | get ($i * 2))
-        if ($name | str downcase) in $iterm2_own {
+        let lowercase = ($name | str downcase)
+        if $lowercase in $iterm2_own or ($lowercase in $iterm2_lowercase_names and not ($name in $iterm2_names)) {
             $acc
         } else {
             $acc | upsert $name ($iterm2_entries | get ($i * 2 + 1))

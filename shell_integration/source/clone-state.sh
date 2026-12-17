@@ -12,7 +12,14 @@
 #   tcsh  a setenv command for each variable, then one setting _iterm2_clone_directory
 # The directory is the other shell's own name for it, through symbolic links, if it's still it.
 # Variables that belong to a session, a connection, a terminal or a shell aren't taken.
-# Exits nonzero, printing nothing, if STATE can't be read.
+# Exits nonzero, printing nothing, if STATE can't be read; otherwise zero, whichever variables
+# were taken. Says nothing on stderr: the shell that runs this shows it.
+
+# Names are matched byte by byte: in another locale some shells take letters outside ASCII for
+# ones in A-Z.
+LC_ALL=C
+export LC_ALL
+exec 2>/dev/null
 
 format=$1
 encoded=$(printf '%s' "$2" | tr -- '-_' '+/')
@@ -71,7 +78,7 @@ tcsh_quote() {
   case $1 in
     *[\'!]*|*"
 "*)
-      reply=$(printf '%s\n' "$1" | LC_ALL=C sed -e "s/'/'\\\\''/g" -e 's/!/\\!/g' -e '$!s/$/\\/'; printf x)
+      reply=$(printf '%s\n' "$1" | sed -e "s/'/'\\\\''/g" -e 's/!/\\!/g' -e '$!s/$/\\/'; printf x)
       reply=${reply%x}
       reply=${reply%"
 "}
@@ -85,7 +92,9 @@ case $format in
   nul)
     printf '%s\0' "$directory"
     for entry in "$@"; do
-      take "$entry" && printf '%s\0%s\0' "$name" "$value"
+      if take "$entry"; then
+        printf '%s\0%s\0' "$name" "$value"
+      fi
     done
     ;;
   tcsh)

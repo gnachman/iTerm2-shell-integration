@@ -390,8 +390,11 @@ if status is-interactive; and set -q ITERM2_CLONE_STATE
         for __iterm2_name in VIRTUAL_ENV VIRTUAL_ENV_PROMPT _OLD_VIRTUAL_PATH _OLD_VIRTUAL_PYTHONHOME _OLD_FISH_PROMPT_OVERRIDE
             set -e $__iterm2_name
         end
+        # Counted once: counting a long list on every turn would make this take time in the
+        # square of its length.
+        set -l __iterm2_count (count $__iterm2_fields)
         set -l __iterm2_i 2
-        while test $__iterm2_i -lt (count $__iterm2_fields)
+        while test $__iterm2_i -lt $__iterm2_count
             # A variable fish keeps for itself, like a read-only one, is left alone.
             set -gx $__iterm2_fields[$__iterm2_i] $__iterm2_fields[(math $__iterm2_i + 1)] 2>/dev/null
             set __iterm2_i (math $__iterm2_i + 2)

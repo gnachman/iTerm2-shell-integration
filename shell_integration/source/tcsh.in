@@ -49,8 +49,9 @@ if ( ! ($?iterm2_shell_integration_installed)) then
       if ( $?ITERM2_CLONE_STATE ) then
         set _iterm2_clone_state = "$ITERM2_CLONE_STATE"
         unsetenv ITERM2_CLONE_STATE
-        # mktemp finds TMPDIR itself: in the backquotes tcsh would read a $ in it again.
-        set _iterm2_clone_file = "`mktemp`"
+        # mktemp finds TMPDIR itself: in the backquotes tcsh would read a $ in it again. GNU's
+        # can't when TMPDIR is missing or read-only, so then it's /tmp. sh, to hide its complaint.
+        set _iterm2_clone_file = "`/bin/sh -c 'mktemp 2>/dev/null || mktemp /tmp/iterm2.XXXXXX 2>/dev/null'`"
         if ( "$_iterm2_clone_file" != "" ) then
           printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- tcsh "$_iterm2_clone_state" >! "$_iterm2_clone_file"
           if ( ! -z "$_iterm2_clone_file" ) then
