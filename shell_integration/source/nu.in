@@ -293,7 +293,60 @@ if $iterm2_active {
         )
     )
     iterm2 report-state $iterm2_machine_id
-    iterm2 osc "1337;ShellIntegrationVersion=2;shell=nu"
+    iterm2 osc "1337;ShellIntegrationVersion=3;shell=nu"
+}
+
+# `it2 clone` opened this shell to pick up where another left off.
+# ITERM2_CLONE_STATE holds the other shell's directory and exported
+# variables; clone-state.sh, carried here in base64, reads it. It's taken
+# out of the environment, so nothing started later gets it, and loaded
+# now: an automatic install loads this after config.nu, and a manual one
+# is usually at its end, so the startup files don't override it. One
+# load-env takes them all, so if nushell refuses one, it takes none rather
+# than half; clone-state.sh leaves out the ones it is known to refuse.
+# A Python virtual environment's variables and PATH come along, but it
+# isn't activated again: that takes `overlay use`, which needs a path
+# known when this file is parsed.
+if $iterm2_active and ("ITERM2_CLONE_STATE" in $env) {
+    let iterm2_clone_state = $env.ITERM2_CLONE_STATE
+    hide-env ITERM2_CLONE_STATE
+    # complete, because a failed command here would end this file, and the
+    # user's config after it, without a word. Output that isn't UTF-8 comes
+    # as binary, which no variable can hold, so it's taken as nothing.
+    let iterm2_result = (try {
+        "${CLONE_STATE_SH_B64}" | ^base64 -d | ^/bin/sh -s -- nul $iterm2_clone_state | complete
+    } catch {
+        { exit_code: 1, stdout: "" }
+    })
+    let iterm2_fields = if $iterm2_result.exit_code == 0 and ($iterm2_result.stdout | describe) == "string" {
+        $iterm2_result.stdout | split row (char nul)
+    } else {
+        [""]
+    }
+    # The directory, the names and values, and the empty string after the
+    # last NUL.
+    let iterm2_entries = ($iterm2_fields | skip 1 | drop 1)
+    # nushell takes these names in any case, and refuses them or takes them
+    # for its own settings, so they're left out here, in any case.
+    let iterm2_own = [config env_conversions pwd file_pwd current_file]
+    let iterm2_variables = (0..<(($iterm2_entries | length) // 2) | reduce -f {} {|i, acc|
+        let name = ($iterm2_entries | get ($i * 2))
+        if ($name | str downcase) in $iterm2_own {
+            $acc
+        } else {
+            $acc | upsert $name ($iterm2_entries | get ($i * 2 + 1))
+        }
+    })
+    let iterm2_variables = if "PATH" in $iterm2_variables {
+        $iterm2_variables | upsert PATH ($iterm2_variables.PATH | split row (char esep))
+    } else {
+        $iterm2_variables
+    }
+    try { load-env $iterm2_variables }
+    let iterm2_directory = ($iterm2_fields | first)
+    if $iterm2_directory != "" and ($iterm2_directory | path exists) {
+        cd $iterm2_directory
+    }
 }
 
 # Put iTerm2's uploaded it2 first on PATH, as the other shells' integration

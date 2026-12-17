@@ -13,7 +13,12 @@ export IT2_PY_B64
 IT2_PY_HASH := $(shell shasum -a 256 it2.py | cut -c1-16)
 export IT2_PY_HASH
 
-VARS := '$$IT2_PY_B64 $$IT2_PY_HASH'
+# source/clone-state.sh, which fish, nushell, xonsh and tcsh run with sh -s to read the state
+# `it2 clone` sends. Carried in base64 so it needs no quoting in any of their languages.
+CLONE_STATE_SH_B64 := $(shell base64 < source/clone-state.sh | tr -d '\n')
+export CLONE_STATE_SH_B64
+
+VARS := '$$IT2_PY_B64 $$IT2_PY_HASH $$CLONE_STATE_SH_B64'
 PREEXEC := ../submodules/bash-preexec/bash-preexec.sh
 
 # Each recipe truncates its output with `> file` before the pipeline runs, so a
@@ -29,21 +34,21 @@ bash: source/bash.0 source/bash.1 $(PREEXEC) it2.py
 zsh: source/zsh.in it2.py
 	envsubst $(VARS) < source/zsh.in > zsh
 
-fish: source/fish.in it2.py
+fish: source/fish.in it2.py source/clone-state.sh
 	envsubst $(VARS) < source/fish.in > fish
 
-tcsh: source/tcsh.in it2.py
+tcsh: source/tcsh.in it2.py source/clone-state.sh
 	envsubst $(VARS) < source/tcsh.in > tcsh
 
-xonsh: source/xonsh.in it2.py
+xonsh: source/xonsh.in it2.py source/clone-state.sh
 	envsubst $(VARS) < source/xonsh.in > xonsh
 
-nu: source/nu.in it2.py
+nu: source/nu.in it2.py source/clone-state.sh
 	envsubst $(VARS) < source/nu.in > nu
 
 # ~/.iterm2/bin/it2: runs it2.py, falling back to the copy named by its hash. iTerm2 uploads it
 # over SSH Integration and the installers install it, always alongside the it2.py it was built
-# with. Only $IT2_PY_B64 and $IT2_PY_HASH are substituted, so its shell variables survive.
+# with. Only the variables in VARS are substituted, so its shell variables survive.
 it2-wrapper: source/it2-wrapper.in it2.py
 	envsubst $(VARS) < source/it2-wrapper.in > it2-wrapper
 	chmod 755 it2-wrapper

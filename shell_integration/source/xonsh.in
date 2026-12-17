@@ -12,7 +12,7 @@
 # along with this program; if not, write to the Free Software
 # Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
-# ShellIntegrationVersion=6;shell=xonsh
+# ShellIntegrationVersion=7;shell=xonsh
 
 class _iTerm2Xonsh:
     """iTerm2 integration with Xonsh shell."""
@@ -22,7 +22,7 @@ class _iTerm2Xonsh:
     _PATH_SAFE = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/._~-")
 
     def __init__(self):
-        self.version = 6
+        self.version = 7
         self.stdout = @.imp.sys.__stdout__
         # Machine identity for OSC 7 localhost detection. Computed lazily below,
         # only for an interactive iTerm2 session: _compute_machine_id spawns a
@@ -37,9 +37,15 @@ class _iTerm2Xonsh:
         self.aid_salt = @.imp.os.urandom(4).hex()
         self.aid_counter = 0
         self.current_aid = f"{self.aid_salt}-0"
+        self.clone_state = None
 
         self.add_iterm2_to_env()
         if self.is_iterm2_interactive():
+            # Taken out of the environment now, so nothing started later gets it. See
+            # _load_clone_state.
+            self.clone_state = @.env.get('ITERM2_CLONE_STATE')
+            if self.clone_state is not None:
+                del @.env['ITERM2_CLONE_STATE']
             self.machine_id = self._compute_machine_id()
             self._suppress_native_osc7()
             self.add_iterm2_to_prompt_fields()
@@ -272,8 +278,50 @@ class _iTerm2Xonsh:
         # then emits C with the same new aid before the command runs.
         self.aid_counter += 1
         self.current_aid = f"{self.aid_salt}-{self.aid_counter}"
+        self._load_clone_state()
         self.add_iterm2_to_prompt()
         self.set_state()
+
+    def _load_clone_state(self):
+        """`it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE
+        holds the other shell's directory and exported variables; clone-state.sh, carried here in
+        base64, reads it. Loaded once the rc files have run, which an automatic install runs
+        after this script, so they don't override it, and before the first prompt is drawn; or,
+        when this script is sourced after that, before the next prompt reports the directory. A
+        Python virtual environment's variables and PATH come along; there's no activate script to
+        run again."""
+        state, self.clone_state = self.clone_state, None
+        if not state:
+            return
+        try:
+            out = @.imp.subprocess.run(['/bin/sh', '-s', '--', 'nul', state],
+                                       input=@.imp.base64.b64decode('${CLONE_STATE_SH_B64}'),
+                                       capture_output=True, check=True).stdout
+        except Exception:
+            return
+        # Each field ends in a NUL: the directory, then each name and its value.
+        fields = [f.decode('utf-8', 'surrogateescape') for f in out.split(b'\0')[:-1]]
+        if not fields:
+            return
+        directory, entries = fields[0], fields[1:]
+        for name, value in zip(entries[0::2], entries[1::2]):
+            try:
+                @.env[name] = value
+            except Exception:
+                # One xonsh won't take as a string, like a setting of another type.
+                pass
+        if directory and @.imp.os.path.isdir(directory):
+            cd @(directory)
+        _iTerm2Xonsh.put_it2_first()
+
+    @staticmethod
+    def put_it2_first():
+        """Puts iTerm2's uploaded it2 first on PATH. See where this script calls it."""
+        it2_bin = @.imp.os.path.expanduser("~/.iterm2/bin")
+        if @.imp.os.path.isdir(it2_bin):
+            # Rebuilt rather than removed from: `in` compares expanded entries but EnvPath.remove
+            # compares the stored ones, so a stored ~/.iterm2/bin could never be removed.
+            $PATH = [it2_bin] + [p for p in $PATH if p != it2_bin]
 
     def _event_pre_command(self, **kwargs):
         if not self._is_supported_shell_type():
@@ -286,6 +334,10 @@ class _iTerm2Xonsh:
         self.write_return_code_osc(kwargs.get('rtn', 0))
 
     def add_iterm2_to_events(self):
+
+        @events.on_post_rc
+        def _iterm2_on_post_rc(**kwargs):
+            self._load_clone_state()
 
         @events.on_pre_prompt
         def _iterm2_on_preprompt(**kwargs):
@@ -311,13 +363,7 @@ __xonsh__.iterm2 = _iTerm2Xonsh()
 # to the front if it is already on PATH, so iTerm2's it2 wins over any other (a login profile's
 # path_helper or a `brew shellenv` may have put other directories ahead of it), and never
 # duplicated, so re-sourcing does not stack copies.
-import os as _iterm2_os
-_iterm2_bin = _iterm2_os.path.expanduser("~/.iterm2/bin")
-if _iterm2_os.path.isdir(_iterm2_bin):
-    # Rebuilt rather than removed from: `in` compares expanded entries but EnvPath.remove compares
-    # the stored ones, so a stored ~/.iterm2/bin could never be removed.
-    $PATH = [_iterm2_bin] + [_iterm2_p for _iterm2_p in $PATH if _iterm2_p != _iterm2_bin]
-del _iterm2_bin
+_iTerm2Xonsh.put_it2_first()
 
 # it2 CLI over iTerm2 SSH integration: materialize the embedded copy (named by
 # content hash, so a shipped update replaces a stale one) and register an it2 alias

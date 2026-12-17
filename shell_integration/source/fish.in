@@ -340,7 +340,7 @@ if begin; status --is-interactive; and not functions -q -- iterm2_status; and be
 
     iterm2_write_remotehost_currentdir_uservars
   end
-  printf "\033]1337;ShellIntegrationVersion=29;shell=fish\007"
+  printf "\033]1337;ShellIntegrationVersion=30;shell=fish\007"
 end
 
 # Put iTerm2's uploaded it2 on PATH, ahead of the shell function below. Exported, so a program
@@ -352,15 +352,75 @@ end
 # to the front if it is already on PATH, so iTerm2's it2 wins over any other (a login profile's
 # path_helper or a `brew shellenv` may have put other directories ahead of it), and never
 # duplicated, so re-sourcing does not stack copies.
-if test -d "$HOME/.iterm2/bin"
-    set -l __iterm2_rest
-    set -l __iterm2_dir
-    for __iterm2_dir in $PATH
-        if test "$__iterm2_dir" != "$HOME/.iterm2/bin"
-            set __iterm2_rest $__iterm2_rest $__iterm2_dir
+function __iterm2_put_it2_first
+    if test -d "$HOME/.iterm2/bin"
+        set -l __iterm2_rest
+        set -l __iterm2_dir
+        for __iterm2_dir in $PATH
+            if test "$__iterm2_dir" != "$HOME/.iterm2/bin"
+                set __iterm2_rest $__iterm2_rest $__iterm2_dir
+            end
+        end
+        set -gx PATH "$HOME/.iterm2/bin" $__iterm2_rest
+    end
+end
+__iterm2_put_it2_first
+
+# `it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE holds the
+# other shell's directory and exported variables; clone-state.sh, carried here in base64, reads
+# it. It's taken out of the environment now, so nothing started later gets it, and loaded after
+# config.fish, so it doesn't override it: right away when an automatic install sources this at
+# the first prompt (its loader has erased __it2_schedule, but IT2_FISH_XDG_DATA_DIRS is still
+# set), and otherwise at the first prompt, as when config.fish sources it, whether or not
+# automatic loading is on too.
+# A Python virtual environment is activated again, so deactivate and its prompt work.
+if status is-interactive; and set -q ITERM2_CLONE_STATE
+    set -g __iterm2_clone_state $ITERM2_CLONE_STATE
+    set -e ITERM2_CLONE_STATE
+    function __iterm2_load_clone_state
+        functions -e __iterm2_load_clone_state
+        set -l __iterm2_fields (printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- nul "$__iterm2_clone_state" | string split0)
+        set -e __iterm2_clone_state
+        test (count $__iterm2_fields) -gt 0; or return
+        # A virtual environment config.fish activated would otherwise come back over the cloned
+        # PATH.
+        if set -q VIRTUAL_ENV; and functions -q deactivate
+            deactivate
+        end
+        for __iterm2_name in VIRTUAL_ENV VIRTUAL_ENV_PROMPT _OLD_VIRTUAL_PATH _OLD_VIRTUAL_PYTHONHOME _OLD_FISH_PROMPT_OVERRIDE
+            set -e $__iterm2_name
+        end
+        set -l __iterm2_i 2
+        while test $__iterm2_i -lt (count $__iterm2_fields)
+            # A variable fish keeps for itself, like a read-only one, is left alone.
+            set -gx $__iterm2_fields[$__iterm2_i] $__iterm2_fields[(math $__iterm2_i + 1)] 2>/dev/null
+            set __iterm2_i (math $__iterm2_i + 2)
+        end
+        if test -n "$__iterm2_fields[1]"
+            cd $__iterm2_fields[1] 2>/dev/null
+        end
+        if set -q VIRTUAL_ENV; and test -r "$VIRTUAL_ENV/bin/activate.fish"
+            set -l __iterm2_venv $VIRTUAL_ENV
+            set -l __iterm2_rest
+            for __iterm2_dir in $PATH
+                if test "$__iterm2_dir" != "$__iterm2_venv/bin"
+                    set __iterm2_rest $__iterm2_rest $__iterm2_dir
+                end
+            end
+            set -gx PATH $__iterm2_rest
+            set -e VIRTUAL_ENV
+            source "$__iterm2_venv/bin/activate.fish"
+        end
+        __iterm2_put_it2_first
+    end
+    if set -q IT2_FISH_XDG_DATA_DIRS; and not functions -q __it2_schedule
+        __iterm2_load_clone_state
+    else
+        function __iterm2_load_clone_state_at_first_prompt --on-event fish_prompt
+            functions -e __iterm2_load_clone_state_at_first_prompt
+            __iterm2_load_clone_state
         end
     end
-    set -gx PATH "$HOME/.iterm2/bin" $__iterm2_rest
 end
 
 # it2 CLI over iTerm2 SSH integration: define it2 (materializing the embedded copy,
