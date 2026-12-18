@@ -294,9 +294,13 @@ class _iTerm2Xonsh:
         if not state:
             return
         try:
-            out = @.imp.subprocess.run(['/bin/sh', '-s', '--', 'nul', state],
+            # The state goes to sh in its environment, never as an argument, which any user can
+            # read.
+            env = dict(@.imp.os.environ)
+            env['ITERM2_CLONE_STATE'] = state
+            out = @.imp.subprocess.run(['/bin/sh', '-s', '--', 'nul'],
                                        input=@.imp.base64.b64decode('${CLONE_STATE_SH_B64}'),
-                                       capture_output=True, check=True).stdout
+                                       env=env, capture_output=True, check=True).stdout
         except Exception:
             return
         # Each field ends in a NUL: the directory, then each name and its value.

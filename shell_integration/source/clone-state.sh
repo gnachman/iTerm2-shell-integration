@@ -3,10 +3,13 @@
 # sh -s, so the rules for which variables to take live in one place; zsh and bash do the same in
 # their own syntax.
 #
-# Usage: sh -s -- FORMAT STATE
+# Usage: ITERM2_CLONE_STATE=STATE sh -s -- FORMAT
 #
-# STATE is ITERM2_CLONE_STATE: single-quoted shell words in base64 (with - and _ for + and /,
-# unpadded), the other shell's directory and then NAME=VALUE for each of its exported variables.
+# STATE is single-quoted shell words in base64 (with - and _ for + and /, unpadded), the other
+# shell's directory and then NAME=VALUE for each of its exported variables, which may well hold
+# secrets. So it comes in the environment, which only its owner can read, and never goes in an
+# argument, to this or any command this runs: any user can read a process's arguments. Values go
+# to other commands only on their input.
 # FORMAT says how to print what to take:
 #   nul   the directory, then each name and its value, each followed by a NUL byte
 #   tcsh  a setenv command for each variable, then one setting _iterm2_clone_directory
@@ -22,7 +25,15 @@ export LC_ALL
 exec 2>/dev/null
 
 format=$1
-encoded=$(printf '%s' "$2" | tr -- '-_' '+/')
+state=${ITERM2_CLONE_STATE-}
+unset ITERM2_CLONE_STATE
+# Values are printed with printf, which must be the shell's own: an external one would get them as
+# arguments. Built into dash, bash, busybox and zsh, but not every ksh.
+case $(command -v printf) in
+  printf) ;;
+  *) exit 1 ;;
+esac
+encoded=$(printf '%s' "$state" | tr -- '-_' '+/')
 case $encoded in
   ''|*[!A-Za-z0-9+/]*) exit 1 ;;
 esac

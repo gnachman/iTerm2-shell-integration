@@ -379,8 +379,11 @@ if status is-interactive; and set -q ITERM2_CLONE_STATE
     set -e ITERM2_CLONE_STATE
     function __iterm2_load_clone_state
         functions -e __iterm2_load_clone_state
-        set -l __iterm2_fields (printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- nul "$__iterm2_clone_state" | string split0)
+        # The state goes to sh in its environment, never as an argument, which any user can read.
+        set -lx ITERM2_CLONE_STATE $__iterm2_clone_state
         set -e __iterm2_clone_state
+        set -l __iterm2_fields (printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- nul | string split0)
+        set -e ITERM2_CLONE_STATE
         test (count $__iterm2_fields) -gt 0; or return
         # A virtual environment config.fish activated would otherwise come back over the cloned
         # PATH.

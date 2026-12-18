@@ -53,7 +53,11 @@ if ( ! ($?iterm2_shell_integration_installed)) then
         # can't when TMPDIR is missing or read-only, so then it's /tmp. sh, to hide its complaint.
         set _iterm2_clone_file = "`/bin/sh -c 'mktemp 2>/dev/null || mktemp /tmp/iterm2.XXXXXX 2>/dev/null'`"
         if ( "$_iterm2_clone_file" != "" ) then
-          printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- tcsh "$_iterm2_clone_state" >! "$_iterm2_clone_file"
+          # The state goes to sh in its environment, never as an argument, which any user can
+          # read, and only while it runs. Not through env, which would take it as an argument.
+          setenv ITERM2_CLONE_STATE "$_iterm2_clone_state"
+          printf '%s' '${CLONE_STATE_SH_B64}' | base64 -d | /bin/sh -s -- tcsh >! "$_iterm2_clone_file"
+          unsetenv ITERM2_CLONE_STATE
           if ( ! -z "$_iterm2_clone_file" ) then
             # A virtual environment the startup files activated would otherwise come back over
             # the cloned PATH.

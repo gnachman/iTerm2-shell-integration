@@ -313,8 +313,12 @@ if $iterm2_active and ("ITERM2_CLONE_STATE" in $env) {
     # complete, because a failed command here would end this file, and the
     # user's config after it, without a word. Output that isn't UTF-8 comes
     # as binary, which no variable can hold, so it's taken as nothing.
+    # The state goes to sh in its environment, never as an argument, which
+    # any user can read.
     let iterm2_result = (try {
-        "${CLONE_STATE_SH_B64}" | ^base64 -d | ^/bin/sh -s -- nul $iterm2_clone_state | complete
+        with-env { ITERM2_CLONE_STATE: $iterm2_clone_state } {
+            "${CLONE_STATE_SH_B64}" | ^base64 -d | ^/bin/sh -s -- nul | complete
+        }
     } catch {
         { exit_code: 1, stdout: "" }
     })
