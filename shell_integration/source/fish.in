@@ -33,6 +33,14 @@ function iterm2_fish_marks_prompt
 end
 
 
+# Clone Session's token (see below) is taken out of the environment first, so a command doesn't
+# get it even when the rest of this script doesn't load. One that came exported is another shell's.
+set -q __iterm2_clone_token; and set -qx __iterm2_clone_token; and set -e __iterm2_clone_token
+if not set -q __iterm2_clone_token; and set -q ITERM2_CLONE_TOKEN
+    set -g __iterm2_clone_token $ITERM2_CLONE_TOKEN
+end
+set -e ITERM2_CLONE_TOKEN
+
 # Inside tmux (TERM=tmux*, or $TMUX set when tmux uses a screen* TERM), tmux Integration passes the
 # escape codes on intact and plain tmux discards them, so this loads; TERM=tmux* also reaches a host
 # sshed to from a tmux pane. So does TERM=screen-256color, which many tmux users set. Other screen*
@@ -222,6 +230,7 @@ if begin; status --is-interactive; and not functions -q -- iterm2_status; and be
       set -g ITERM2_CURRENT_AID "$ITERM2_AID_SALT-$ITERM2_AID_COUNTER"
 
       iterm2_write_remotehost_currentdir_uservars
+      functions -q __iterm2_report_clone_state; and __iterm2_report_clone_state
       if not functions iterm2_fish_prompt | string match -q "*iterm2_prompt_mark*"
         iterm2_prompt_mark
       end
@@ -366,6 +375,87 @@ function __iterm2_put_it2_first
 end
 __iterm2_put_it2_first
 
+# Clone Session from the menu. With the user's consent iTerm2 gives each shell a token in
+# ITERM2_CLONE_TOKEN, and at each prompt where something changed the shell reports its directory
+# and the exported variables changed since its first prompt, as the state described below (a bare
+# NAME for one it unset), so a clone runs its own config and then applies just those changes. The
+# token is good for one report, which registers a key the shell makes; later reports carry the
+# key. Neither is exported, so nothing this shell runs gets them. iTerm2's loader in vendor_conf.d
+# takes the token before config.fish runs; a manual install takes it here. Nothing is reported in
+# tmux, which would carry it to every client.
+if status is-interactive
+    # One that came in the environment is another shell's.
+    set -q __iterm2_clone_key; and set -qx __iterm2_clone_key; and set -e __iterm2_clone_key
+    if set -q __iterm2_clone_token; and not set -q TMUX; and not set -q __iterm2_clone_key
+        # From /dev/urandom through a pipe, so it never appears in an argument.
+        set -g __iterm2_clone_key (od -An -N16 -tx1 /dev/urandom 2>/dev/null | string join '' | string replace -ra '[^0-9a-f]' '')
+    end
+    if test (string length -- "$__iterm2_clone_key") -eq 32
+        set -g __iterm2_clone_reported ''
+
+        # Whether a variable belongs to a session, a connection, a terminal or a shell, so a clone
+        # neither takes nor sends it. The same names clone-state.sh leaves out: keep them in step.
+        function __iterm2_clone_skips_name
+            string match -qr -- '^(PWD|_|OLDPWD|SHLVL|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|TERM_FEATURES|TERM_SESSION_ID|COLORTERM|LC_TERMINAL|LC_TERMINAL_VERSION|COLUMNS|LINES|WINDOWID|GPG_TTY|XPC_SERVICE_NAME|XPC_FLAGS|TMUX|TMUX_PANE|STY|WINDOW|ZELLIJ|ZELLIJ_.*|XDG_SESSION_ID|SSH_CONNECTION|SSH_CLIENT|SSH_TTY|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY|PS[1-4]|PROMPT|PROMPT_COMMAND|RPROMPT|RPS1|RPS2|VIRTUAL_ENV_PROMPT|_OLD_VIRTUAL_.*|_OLD_FISH_PROMPT_OVERRIDE|BASH|BASH_.*|BASHOPTS|SHELLOPTS|EUID|UID|PPID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|FISH_VERSION|NU_VERSION|XONSH.*|CURRENT_FILE|FILE_PWD|LAST_EXIT_CODE|LAST_RETURN_CODE|CMD_DURATION_MS|IT2_.*|ITERM_.*|iterm2_.*|__iterm2_.*|_iterm2_.*|__bp_.*)$' $argv[1]
+            and return 0
+            string match -q -- 'ITERM2_SQUELCH_*' $argv[1]; and return 1
+            string match -q -- 'ITERM2_*' $argv[1]
+        end
+
+        # Prints $argv[1] in single quotes; take it with `| string collect`. Each string command
+        # adds a newline and string collect takes off every one at the end, so an x goes on the
+        # end, to keep the value's own, until the closing quote replaces it.
+        function __iterm2_clone_quote
+            set -l __iterm2_marked (string replace -a -- "'" "'\\''" "$argv[1]x" | string collect)
+            string replace -r -- 'x\z' "'" "'$__iterm2_marked" | string collect
+        end
+
+        # At the first prompt, after config.fish, and before the state a clone was given is loaded,
+        # so a clone of this shell gets that state too. Each value is in __iterm2_cb_NAME, since
+        # fish has no dictionaries.
+        function __iterm2_clone_take_baseline
+            set -q __iterm2_clone_baseline_names; and return
+            set -g __iterm2_clone_baseline_names (set -xn)
+            for __iterm2_name in $__iterm2_clone_baseline_names
+                # Quoted, a variable is what a command gets: a path variable's elements joined
+                # with colons, any other's with spaces.
+                set -g __iterm2_cb_$__iterm2_name "$$__iterm2_name"
+            end
+        end
+
+        function __iterm2_report_clone_state
+            __iterm2_clone_take_baseline
+            set -l __iterm2_words (__iterm2_clone_quote $PWD | string collect)
+            set -l __iterm2_now (set -xn)
+            for __iterm2_name in $__iterm2_now
+                __iterm2_clone_skips_name $__iterm2_name; and continue
+                set -l __iterm2_value "$$__iterm2_name"
+                set -l __iterm2_baseline __iterm2_cb_$__iterm2_name
+                if contains -- $__iterm2_name $__iterm2_clone_baseline_names; and test "$$__iterm2_baseline" = "$__iterm2_value"
+                    continue
+                end
+                set -a __iterm2_words (__iterm2_clone_quote "$__iterm2_name=$__iterm2_value" | string collect)
+            end
+            for __iterm2_name in $__iterm2_clone_baseline_names
+                contains -- $__iterm2_name $__iterm2_now; and continue
+                __iterm2_clone_skips_name $__iterm2_name; and continue
+                set -a __iterm2_words "'$__iterm2_name'"
+            end
+            set -l __iterm2_state (string join ' ' -- $__iterm2_words | string collect)
+            test "$__iterm2_state" = "$__iterm2_clone_reported"; and return
+            # Values may hold secrets, so they go through a pipe, never in an argument.
+            set -l __iterm2_encoded (printf '%s' $__iterm2_state | base64 | string join '' | string replace -a = '' | string replace -a + - | string replace -a / _)
+            test -n "$__iterm2_encoded"; or return
+            printf '\e]1337;CloneState=%s:%s:%s\a' "$__iterm2_clone_token" $__iterm2_clone_key $__iterm2_encoded
+            set -g __iterm2_clone_reported $__iterm2_state
+            set -e __iterm2_clone_token
+        end
+    else
+        set -e __iterm2_clone_token
+        set -e __iterm2_clone_key
+    end
+end
+
 # `it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE holds the
 # other shell's directory and exported variables; clone-state.sh, carried here in base64, reads
 # it. It's taken out of the environment now, so nothing started later gets it, and loaded after
@@ -379,6 +469,7 @@ if status is-interactive; and set -q ITERM2_CLONE_STATE
     set -e ITERM2_CLONE_STATE
     function __iterm2_load_clone_state
         functions -e __iterm2_load_clone_state
+        functions -q __iterm2_clone_take_baseline; and __iterm2_clone_take_baseline
         # The state goes to sh in its environment, never as an argument, which any user can read.
         set -lx ITERM2_CLONE_STATE $__iterm2_clone_state
         set -e __iterm2_clone_state
@@ -398,8 +489,14 @@ if status is-interactive; and set -q ITERM2_CLONE_STATE
         set -l __iterm2_count (count $__iterm2_fields)
         set -l __iterm2_i 2
         while test $__iterm2_i -lt $__iterm2_count
-            # A variable fish keeps for itself, like a read-only one, is left alone.
-            set -gx $__iterm2_fields[$__iterm2_i] $__iterm2_fields[(math $__iterm2_i + 1)] 2>/dev/null
+            # A variable fish keeps for itself, like a read-only one, is left alone. -NAME is one
+            # the other shell unset.
+            set -l __iterm2_name $__iterm2_fields[$__iterm2_i]
+            if string match -q -- '-*' $__iterm2_name
+                set -e (string sub -s 2 -- $__iterm2_name) 2>/dev/null
+            else
+                set -gx $__iterm2_name $__iterm2_fields[(math $__iterm2_i + 1)] 2>/dev/null
+            end
             set __iterm2_i (math $__iterm2_i + 2)
         end
         if test -n "$__iterm2_fields[1]"

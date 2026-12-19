@@ -47,6 +47,12 @@
 # interactive REPL, so nothing here fires under `nu -c` or `nu
 # script.nu` -- which is exactly what we want.
 
+# Clone Session's token (see below) is taken out of the environment
+# first, so a command doesn't get it even when the rest of this script
+# doesn't load.
+let iterm2_clone_token = ($env.ITERM2_CLONE_TOKEN? | default "")
+hide-env -i ITERM2_CLONE_TOKEN
+
 # Emit an OSC sequence: ESC ] <payload> BEL.
 #
 # \u{1B} and \u{07} are used rather than \e and \a (which nushell's
@@ -296,6 +302,93 @@ if $iterm2_active {
     iterm2 osc "1337;ShellIntegrationVersion=3;shell=nu"
 }
 
+# Clone Session from the menu. With the user's consent iTerm2 gives each
+# shell a token in ITERM2_CLONE_TOKEN, and at each prompt where something
+# changed the shell reports its directory and the variables a command would
+# get that changed since this file was loaded, in the form ITERM2_CLONE_STATE
+# takes below (a bare NAME for one it unset), so a clone runs its own config
+# and then applies just those changes. The token is good for one report,
+# which registers a key the shell makes; later reports carry the key. They're
+# kept in a record in $env.__iterm2_clone, and nushell passes only strings to
+# commands it runs, so nothing gets them. Nothing is reported in tmux, which
+# would carry it to every client.
+
+# Whether a variable belongs to a session, a connection, a terminal or a
+# shell, so a clone neither takes nor sends it. The same names
+# clone-state.sh leaves out: keep them in step.
+def "iterm2 clone-skips" [name: string] {
+    ($name =~ '^(PWD|_|OLDPWD|SHLVL|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|TERM_FEATURES|TERM_SESSION_ID|COLORTERM|LC_TERMINAL|LC_TERMINAL_VERSION|COLUMNS|LINES|WINDOWID|GPG_TTY|XPC_SERVICE_NAME|XPC_FLAGS|TMUX|TMUX_PANE|STY|WINDOW|ZELLIJ|ZELLIJ_.*|XDG_SESSION_ID|SSH_CONNECTION|SSH_CLIENT|SSH_TTY|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY|PS[1-4]|PROMPT|PROMPT_COMMAND|RPROMPT|RPS1|RPS2|VIRTUAL_ENV_PROMPT|_OLD_VIRTUAL_.*|_OLD_FISH_PROMPT_OVERRIDE|BASH|BASH_.*|BASHOPTS|SHELLOPTS|EUID|UID|PPID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|FISH_VERSION|NU_VERSION|XONSH.*|CURRENT_FILE|FILE_PWD|LAST_EXIT_CODE|LAST_RETURN_CODE|CMD_DURATION_MS|IT2_.*|ITERM_.*|iterm2_.*|__iterm2_.*|_iterm2_.*|__bp_.*|.*[^A-Za-z0-9_].*|[0-9].*)$'
+     or (($name | str starts-with "ITERM2_") and not ($name | str starts-with "ITERM2_SQUELCH_")))
+}
+
+def "iterm2 clone-quote" [word: string] {
+    "'" + ($word | str replace -a "'" "'\\''") + "'"
+}
+
+# What a command this shell runs gets: strings as they are, and what
+# ENV_CONVERSIONS or nushell's own rule for PATH makes of the rest.
+def "iterm2 clone-exported" [] {
+    let conversions = ($env.ENV_CONVERSIONS? | default {})
+    $env | transpose name value | reduce -f {} {|row, acc|
+        let type = ($row.value | describe)
+        let conversion = if $row.name in ($conversions | columns) { $conversions | get $row.name } else { {} }
+        if $type == "string" {
+            $acc | upsert $row.name $row.value
+        } else if ($conversion | describe | str starts-with "record") and ("to_string" in ($conversion | columns)) {
+            let converted = (try { do $conversion.to_string $row.value } catch { null })
+            if ($converted | describe) == "string" { $acc | upsert $row.name $converted } else { $acc }
+        } else if $row.name in ["PATH" "Path"] and ($type | str starts-with "list") {
+            $acc | upsert $row.name ($row.value | each {|dir| $dir | into string } | str join (char esep))
+        } else {
+            $acc
+        }
+    }
+}
+
+def --env "iterm2 report-clone-state" [] {
+    let clone = ($env.__iterm2_clone? | default null)
+    if $clone == null {
+        return
+    }
+    let now = (iterm2 clone-exported)
+    let baseline = $clone.baseline
+    let baseline_names = ($baseline | columns)
+    let now_names = ($now | columns)
+    let changed = ($now_names | sort | where {|name|
+        not (iterm2 clone-skips $name) and (not ($name in $baseline_names) or ($baseline | get $name) != ($now | get $name))
+    } | each {|name| iterm2 clone-quote $"($name)=($now | get $name)" })
+    let removed = ($baseline_names | sort | where {|name|
+        not ($name in $now_names) and not (iterm2 clone-skips $name)
+    } | each {|name| iterm2 clone-quote $name })
+    let state = ([(iterm2 clone-quote $env.PWD)] | append $changed | append $removed | str join " ")
+    if $state == $clone.reported {
+        return
+    }
+    # Values may hold secrets: encoded here, never put in an argument.
+    let encoded = ($state | encode base64 | str replace -a "+" "-" | str replace -a "/" "_" | str replace -a "=" "")
+    print -n $"(ansi escape)]1337;CloneState=($clone.token):($clone.key):($encoded)(char bel)"
+    $env.__iterm2_clone = ($clone | upsert reported $state | upsert token "")
+}
+
+if $iterm2_active and $iterm2_clone_token != "" and ($env.TMUX? | default "") == "" and ($env.__iterm2_clone? | default null) == null {
+    # From /dev/urandom through a pipe, so it never appears in an argument.
+    let iterm2_clone_key = (try { ^od -An -N16 -tx1 /dev/urandom | str replace -ra '[^0-9a-f]' '' } catch { "" })
+    if ($iterm2_clone_key | str length) == 32 {
+        # Now, before the state a clone was given is loaded below, so a clone
+        # of this shell gets that state too.
+        $env.__iterm2_clone = {
+            token: $iterm2_clone_token
+            key: $iterm2_clone_key
+            baseline: (iterm2 clone-exported)
+            reported: ""
+        }
+        $env.config = (
+            $env.config
+            | upsert hooks.pre_prompt (($env.config?.hooks?.pre_prompt? | default []) | append "iterm2 report-clone-state")
+        )
+    }
+}
+
 # `it2 clone` opened this shell to pick up where another left off.
 # ITERM2_CLONE_STATE holds the other shell's directory and exported
 # variables; clone-state.sh, carried here in base64, reads it. It's taken
@@ -340,7 +433,7 @@ if $iterm2_active and ("ITERM2_CLONE_STATE" in $env) {
     let iterm2_variables = (0..<(($iterm2_entries | length) // 2) | reduce -f {} {|i, acc|
         let name = ($iterm2_entries | get ($i * 2))
         let lowercase = ($name | str downcase)
-        if $lowercase in $iterm2_own or ($lowercase in $iterm2_lowercase_names and not ($name in $iterm2_names)) {
+        if ($name | str starts-with "-") or $lowercase in $iterm2_own or ($lowercase in $iterm2_lowercase_names and not ($name in $iterm2_names)) {
             $acc
         } else {
             $acc | upsert $name ($iterm2_entries | get ($i * 2 + 1))
@@ -352,6 +445,14 @@ if $iterm2_active and ("ITERM2_CLONE_STATE" in $env) {
         $iterm2_variables
     }
     try { load-env $iterm2_variables }
+    # -NAME is a variable the other shell unset. Left alone, like above, if it's nushell's own.
+    for iterm2_entry in (0..<(($iterm2_entries | length) // 2) | each {|i| $iterm2_entries | get ($i * 2) } | where {|name| $name | str starts-with "-" }) {
+        let name = ($iterm2_entry | str substring 1..)
+        let lowercase = ($name | str downcase)
+        if not ($lowercase in $iterm2_own or ($lowercase in $iterm2_lowercase_names and not ($name in $iterm2_names))) {
+            hide-env --ignore-errors $name
+        }
+    }
     let iterm2_directory = ($iterm2_fields | first)
     if $iterm2_directory != "" and ($iterm2_directory | path exists) {
         cd $iterm2_directory
@@ -376,6 +477,12 @@ if $iterm2_home != "" and ($iterm2_bin | path exists) {
     }
     # $it rather than a closure, which `where` takes only from 0.105 on.
     $env.PATH = ([$iterm2_bin] | append ($iterm2_path | where $it != $iterm2_bin))
+    # Clone Session's baseline gets the same move, so it doesn't count as a change.
+    let iterm2_clone = ($env.__iterm2_clone? | default null)
+    if $iterm2_clone != null and "PATH" in ($iterm2_clone.baseline | columns) {
+        let iterm2_old = ($iterm2_clone.baseline.PATH | split row (char esep))
+        $env.__iterm2_clone = ($iterm2_clone | upsert baseline.PATH (([$iterm2_bin] | append ($iterm2_old | where $it != $iterm2_bin)) | str join (char esep)))
+    }
 }
 
 # it2 CLI over iTerm2 SSH integration: materialize the embedded copy

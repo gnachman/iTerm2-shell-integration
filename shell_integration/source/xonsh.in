@@ -38,6 +38,15 @@ class _iTerm2Xonsh:
         self.aid_counter = 0
         self.current_aid = f"{self.aid_salt}-0"
         self.clone_state = None
+        # See _make_clone_reporter.
+        self.report_clone_state = None
+        self.clone_baseline = None
+
+        # Clone Session's token, taken out of the environment first, so a command doesn't get it
+        # even when the rest doesn't load. See _make_clone_reporter.
+        clone_token = @.env.get('ITERM2_CLONE_TOKEN')
+        if clone_token is not None:
+            del @.env['ITERM2_CLONE_TOKEN']
 
         self.add_iterm2_to_env()
         if self.is_iterm2_interactive():
@@ -46,6 +55,7 @@ class _iTerm2Xonsh:
             self.clone_state = @.env.get('ITERM2_CLONE_STATE')
             if self.clone_state is not None:
                 del @.env['ITERM2_CLONE_STATE']
+            self.report_clone_state = self._make_clone_reporter(clone_token)
             self.machine_id = self._compute_machine_id()
             self._suppress_native_osc7()
             self.add_iterm2_to_prompt_fields()
@@ -281,6 +291,8 @@ class _iTerm2Xonsh:
         self._load_clone_state()
         self.add_iterm2_to_prompt()
         self.set_state()
+        if self.report_clone_state is not None:
+            self.report_clone_state()
 
     def _load_clone_state(self):
         """`it2 clone` opened this shell to pick up where another left off. ITERM2_CLONE_STATE
@@ -290,6 +302,16 @@ class _iTerm2Xonsh:
         when this script is sourced after that, before the next prompt reports the directory. A
         Python virtual environment's variables and PATH come along; there's no activate script to
         run again."""
+        if self.report_clone_state is not None and self.clone_baseline is None:
+            # After the rc files and before the state a clone was given is loaded, so a clone of
+            # this shell gets that state too.
+            self.clone_baseline = dict(@.env.detype())
+            # put_it2_first moves it2's directory to the front of PATH, which shouldn't count as
+            # a change.
+            it2_bin = @.imp.os.path.expanduser("~/.iterm2/bin")
+            if 'PATH' in self.clone_baseline and @.imp.os.path.isdir(it2_bin):
+                dirs = self.clone_baseline['PATH'].split(@.imp.os.pathsep)
+                self.clone_baseline['PATH'] = @.imp.os.pathsep.join([it2_bin] + [d for d in dirs if d != it2_bin])
         state, self.clone_state = self.clone_state, None
         if not state:
             return
@@ -310,13 +332,71 @@ class _iTerm2Xonsh:
         directory, entries = fields[0], fields[1:]
         for name, value in zip(entries[0::2], entries[1::2]):
             try:
-                @.env[name] = value
+                if name.startswith('-'):
+                    # One the other shell unset.
+                    @.env.pop(name[1:], None)
+                else:
+                    @.env[name] = value
             except Exception:
                 # One xonsh won't take as a string, like a setting of another type.
                 pass
         if directory and @.imp.os.path.isdir(directory):
             cd @(directory)
         _iTerm2Xonsh.put_it2_first()
+
+    # Whether a variable belongs to a session, a connection, a terminal or a shell, so a clone
+    # neither takes nor sends it. The same names clone-state.sh leaves out: keep them in step.
+    _CLONE_SKIPPED = @.imp.re.compile(
+        r'(PWD|_|OLDPWD|SHLVL|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|TERM_FEATURES|TERM_SESSION_ID'
+        r'|COLORTERM|LC_TERMINAL|LC_TERMINAL_VERSION|COLUMNS|LINES|WINDOWID|GPG_TTY|XPC_SERVICE_NAME|XPC_FLAGS'
+        r'|TMUX|TMUX_PANE|STY|WINDOW|ZELLIJ|ZELLIJ_.*|XDG_SESSION_ID'
+        r'|SSH_CONNECTION|SSH_CLIENT|SSH_TTY|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY'
+        r'|PS[1-4]|PROMPT|PROMPT_COMMAND|RPROMPT|RPS1|RPS2|VIRTUAL_ENV_PROMPT|_OLD_VIRTUAL_.*|_OLD_FISH_PROMPT_OVERRIDE'
+        r'|BASH|BASH_.*|BASHOPTS|SHELLOPTS|EUID|UID|PPID|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE'
+        r'|FISH_VERSION|NU_VERSION|XONSH.*|CURRENT_FILE|FILE_PWD|LAST_EXIT_CODE|LAST_RETURN_CODE|CMD_DURATION_MS'
+        r'|IT2_.*|ITERM_.*|iterm2_.*|__iterm2_.*|_iterm2_.*|__bp_.*|(?!ITERM2_SQUELCH_)ITERM2_.*'
+        r'|.*[^A-Za-z0-9_].*|[0-9].*|)')
+
+    def _make_clone_reporter(self, token):
+        """Clone Session from the menu. With the user's consent iTerm2 gives each shell a token in
+        ITERM2_CLONE_TOKEN, and at each prompt where something changed the shell reports its
+        directory and the variables a command would get that changed since the rc files ran, in
+        the form ITERM2_CLONE_STATE takes (a bare NAME for one it unset), so a clone runs its own
+        rc files and then applies just those changes. The token is good for one report, which
+        registers a key this makes; later reports carry the key. Both live only in the returned
+        function's closure, so nothing this shell runs gets them. This script is the first rc
+        file iTerm2 gives xonsh, so the token is taken before the user's run. Nothing is reported
+        in tmux, which would carry it to every client. Returns None when there is nothing to
+        report with."""
+        if not token or @.env.get('TMUX'):
+            return None
+        key = @.imp.os.urandom(16).hex()
+        tokens = [token]
+        reported = [None]
+        skipped = _iTerm2Xonsh._CLONE_SKIPPED
+
+        def quote(word):
+            return "'" + word.replace("'", "'\\''") + "'"
+
+        def report():
+            baseline = self.clone_baseline or {}
+            now = @.env.detype()
+            words = [quote(@.env.get('PWD', @.imp.os.getcwd()))]
+            for name in sorted(now):
+                if not skipped.fullmatch(name) and baseline.get(name) != now[name]:
+                    words.append(quote(f"{name}={now[name]}"))
+            for name in sorted(baseline):
+                if name not in now and not skipped.fullmatch(name):
+                    words.append(quote(name))
+            state = ' '.join(words)
+            if state == reported[0]:
+                return
+            encoded = @.imp.base64.urlsafe_b64encode(state.encode('utf-8', 'surrogateescape')).decode().rstrip('=')
+            self.write_osc(f"1337;CloneState={tokens[0]}:{key}:{encoded}")
+            reported[0] = state
+            tokens[0] = ''
+
+        return report
 
     @staticmethod
     def put_it2_first():

@@ -30,6 +30,20 @@
 # Set ITERM2_SQUELCH_COMMAND_MARKS and ITERM2_SQUELCH_KEY_BINDINGS before the script is sourced.
 # The others take effect at the next prompt.
 
+# Clone Session's token (see bash.1) is taken out of the environment first, so a command doesn't
+# get it even when the rest of this script doesn't load. Not exported, even under set -a, before
+# anything runs.
+# One that came in the environment is another shell's. (declare -p prints its flags first.)
+__iterm2_flags="$(declare -p __iterm2_clone_token 2>/dev/null)" || :
+__iterm2_flags="${__iterm2_flags#declare -}"
+[[ "${__iterm2_flags%% *}" != *x* ]] || unset __iterm2_clone_token
+unset __iterm2_flags
+if [[ -z "${__iterm2_clone_token-}" && -n "${ITERM2_CLONE_TOKEN-}" ]]; then
+  __iterm2_clone_token="$ITERM2_CLONE_TOKEN"
+  export -n __iterm2_clone_token 2>/dev/null
+fi
+unset ITERM2_CLONE_TOKEN
+
 # Inside tmux (TERM=tmux*, or $TMUX set when tmux uses a screen* TERM), tmux Integration passes the
 # escape codes on intact and plain tmux discards them, so this loads; TERM=tmux* also reaches a host
 # sshed to from a tmux pane. So does TERM=screen-256color, which many tmux users set. Other screen*
