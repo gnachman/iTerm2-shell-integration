@@ -186,6 +186,23 @@ do
   curl -SsL "https://iterm2.com/utilities/$U" > "$DOTDIR/.iterm2/$U" && chmod +x "$DOTDIR/.iterm2/$U"
 done
 
+# An it2ssh in .iterm2 from iTerm2 3.7.10 or earlier doesn't send it2sshBind, so iTerm2 won't let
+# Split Pane, Duplicate Session or workgroup peers reconnect to its sessions. It is on PATH (and
+# may be aliased) ahead of the it2ssh bundled with iTerm2, so delete it. A current copy, or one
+# that can't be read, is left alone. POSIX sh only, so it also works under dash.
+remove_outdated_it2ssh() {
+  IT2SSH_PATH="$1/.iterm2/it2ssh"
+  if [ -f "$IT2SSH_PATH" ] || [ -L "$IT2SSH_PATH" ]; then
+    grep -q -F it2sshBind "$IT2SSH_PATH" 2>/dev/null
+    # 1 means it was read and has no match. 2 means it couldn't be read.
+    if [ $? -eq 1 ] && rm -f "$IT2SSH_PATH"; then
+      echo "Removed an outdated it2ssh from $1/.iterm2. The one bundled with iTerm2 will be used."
+    fi
+  fi
+}
+remove_outdated_it2ssh "$DOTDIR"
+test "$DOTDIR" = "$HOME" || remove_outdated_it2ssh "$HOME"
+
 # iTerm2's it2 command: a wrapper at ~/.iterm2/bin/it2, which the shell-integration script puts
 # first on PATH, and the Python program it runs, named by the hash the wrapper expects. Always
 # under $HOME, whatever DOTDIR is, because the shell-integration scripts and Claude Code hooks
