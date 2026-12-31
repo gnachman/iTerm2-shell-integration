@@ -68,6 +68,32 @@ drop_first_word() {
     fi
 }
 
+detect_python() {
+    if [ "$python_detected" = "1" ]; then
+        [ -n "$python" ] && return 0
+        return 1
+    fi
+    python_detected="1"
+    python=$(command -v python3)
+    [ -z "$python" ] && python=$(command -v python2)
+    [ -z "$python" ] && python=$(command -v python)
+    if [ -z "$python" -o ! -x "$python" ]; then python=""; return 1; fi
+    log found python at $python
+    return 0
+}
+
+detect_perl() {
+    if [ "$perl_detected" = "1" ]; then
+        [ -n "$perl" ] && return 0
+        return 1
+    fi
+    perl_detected="1"
+    perl=$(command -v perl)
+    if [ -z "$perl" -o ! -x "$perl" ]; then perl=""; return 1; fi
+    log found perl at $perl
+    return 0
+}
+
 if command -v base64 > /dev/null 2>&1; then
     log "found base64 command"
     base64_encode() { command base64 | command tr -d \\n\\r; }
@@ -116,40 +142,20 @@ using_id() {
     && login_shell_is_ok "$output"
 }
 
-detect_python() {
-    if [ python_detected = "1" ]; then
-        [ -n "$python" ] && return 0
-        return 1
-    fi
-    python_detected="1"
-    python=$(command -v python3)
-    [ -z "$python" ] && python=$(command -v python2)
-    [ -z "$python" ] && python=$(command -v python)
-    if [ -z "$python" -o ! -x "$python" ]; then python=""; return 1; fi
-    log found python at $python
-    return 0
-}
-
 using_python() {
-    detect_python && output=$(command "$python" -c "import pwd, os; print(pwd.getpwuid(os.geteuid()).pw_shell)") \
+    detect_python && output=$(command "$python" -c "import pwd, os; print(pwd.getpwuid(os.geteuid()).pw_shell)" 2>/dev/null) \
     && login_shell="$output" && login_shell_is_ok
-}
-
-detect_perl() {
-    if [ perl_detected = "1" ]; then
-        [ -n "$perl" ] && return 0
-        return 1
-    fi
-    perl_detected="1"
-    perl=$(command -v perl)
-    if [ -z "$perl" -o ! -x "$perl" ]; then perl=""; return 1; fi
-    log found perl at $perl
-    return 0
 }
 
 using_perl() {
-    detect_perl && output=$(command "$perl" -e 'my $shell = (getpwuid($<))[8]; print $shell') \
+    detect_perl && output=$(command "$perl" -e 'my $shell = (getpwuid($<))[8]; print $shell' 2>/dev/null) \
     && login_shell="$output" && login_shell_is_ok
+}
+
+using_passwd() {
+    [ -r /etc/passwd ] && [ -n "$USER" ] \
+    && output=$(USER="$USER" command awk -F: '$1 == ENVIRON["USER"] { print $0; exit }' /etc/passwd 2>/dev/null) \
+    && [ -n "$output" ] && login_shell_is_ok "$output"
 }
 
 using_shell_env() {
